@@ -1,0 +1,1280 @@
+{
+  "name": "mss工作流",
+  "nodes": [
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.aiInput }}",
+        "options": {
+          "systemMessage": "### 任务：\n根据用户输入信息，请进行以下研判。注意这只是一个模拟，不是说看到攻击事件就是攻击，其实你可以随机返回结果：\n1. **类型**: 攻击告警 / 正常告警 / 未知告警\n2. **分析理由**: 说明为什么该事件被分类为上述类型，给出详细的分析。\n3. **流程解读**: 详细解释流程\n4. **响应和处置建议**: 基于分析报告，提供具体建议。\n\n请确保返回结果结构清晰，并包含以下字段：\n- **uuId**: 事件uuid\n- **conclusion**: 攻击告警 / 正常告警 / 未知告警\n- **chain**: 流程解读\n- **response_suggestions**: 响应和处置建议"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3,
+      "position": [
+        880,
+        160
+      ],
+      "id": "dc9972c4-ce64-4250-ac00-bb419551de65",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatDeepSeek",
+      "typeVersion": 1,
+      "position": [
+        880,
+        304
+      ],
+      "id": "9551b27f-60b5-4619-bceb-6440e8730e03",
+      "name": "DeepSeek Chat Model",
+      "credentials": {
+        "deepSeekApi": {
+          "id": "HVc7taIWlUhR7UEn",
+          "name": "DeepSeek account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "攻击告警",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "c51d21da-1985-40ba-9da4-9748f2eaa5ba"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "2e6a59df-32d4-4f31-82f5-8063560e4bdb",
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "正常告警",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "87d2ff8a-aa24-494c-8522-17160b8ec6e9",
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "未知告警",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        1520,
+        144
+      ],
+      "id": "647c710c-46f1-4f77-9d44-5cf21258ab90",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/api/ticket",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2144,
+        -48
+      ],
+      "id": "241d88b1-56af-477a-acdf-e203fdb425aa",
+      "name": "生成工单"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = items[0].json || {};\n\nif (typeof item.conclusion === 'string' && item.conclusion.trim() === '攻击告警') {\n  item.conclusion = '未知告警';\n}\n\nreturn [{ json: item }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        160
+      ],
+      "id": "53f76cf5-5506-4a1e-83a9-05b3d6df409f",
+      "name": "人工改变攻击告警为未知告警"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mss-webhook",
+        "options": {}
+      },
+      "name": "uuid触发器",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        -144,
+        640
+      ],
+      "id": "02bd27fe-e977-4715-895e-31bd8b9ddb31",
+      "webhookId": "c0a72df3-f85c-4ef9-bd27-d88a5a784e02"
+    },
+    {
+      "parameters": {
+        "functionCode": "// 入参校验 + 幂等锁\nconst uuId = $json[\"body\"][\"uuId\"];\nif (!uuId) {\n  throw new Error(\"Missing uuId\");\n}\n// 假设 use collection \"processing_locks\"\nreturn { json: { uuId }};"
+      },
+      "name": "uuid校验",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        16,
+        640
+      ],
+      "id": "d7382ee1-ec29-4083-a362-ddd8a096aebb"
+    },
+    {
+      "parameters": {
+        "url": "=http://localhost:5000/api/data/{{ $json.uuId }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        176,
+        640
+      ],
+      "id": "7cbc3cda-ffef-4949-a6bd-52164fa7cd87",
+      "name": "查json"
+    },
+    {
+      "parameters": {
+        "url": "=http://localhost:5000/api/threat-intelligence/{{ $json.uuId }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {}
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1760,
+        304
+      ],
+      "id": "e7307742-b0d6-42bd-b23a-af4a50a42296",
+      "name": "未知由md5查情报"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "16e51ef8-124c-4927-b1f5-78ca2dbca37c",
+              "leftValue": "={{ $json.data.productType }}",
+              "rightValue": "EDR",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        320,
+        640
+      ],
+      "id": "e8a580eb-144f-4fec-ad7f-933c03e1d91e",
+      "name": "EDR or SIP|AF|STA"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0db89273-e667-4179-805e-fc6163a33a39",
+              "leftValue": "={{ $json.data.proofType }}",
+              "rightValue": "[\"processChain\"]",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        496,
+        352
+      ],
+      "id": "8dbed785-80bb-4e88-bdb2-ea7016c50345",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.data.proofType }}",
+                    "rightValue": "情报",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "1a41c605-fabf-4750-ae26-4477dd3573ee"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "b6cd1f97-95fe-4f7a-acf3-9907dd4a9e99",
+                    "leftValue": "={{ $json.data.proofType }}",
+                    "rightValue": "异常通信行为",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c7a67dec-ffca-42ff-84be-9e7c13d0bebd",
+                    "leftValue": "={{ $json.data.proofType }}",
+                    "rightValue": "流量特征",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        496,
+        944
+      ],
+      "id": "c33cf25c-94d4-4aae-b2fb-c7a071c4da34",
+      "name": "Switch2"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/api/false-positive",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "alert_id",
+              "value": "={{ $json.uuId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1760,
+        160
+      ],
+      "id": "8c9c1fbb-c456-41f2-83c4-d351bffd2b9c",
+      "name": "技术误报"
+    },
+    {
+      "parameters": {
+        "url": "=http://localhost:5000/api/threat-intelligence/{{ $json.data.uuId }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {}
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        688,
+        512
+      ],
+      "id": "a47ce5cf-11e1-4522-b32e-bee2e2441295",
+      "name": "md5查情报1"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.result }}",
+                    "rightValue": "恶意",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "39461b4e-b79c-4be1-a2db-fc053b2792ed"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "be95844e-d8ef-47b7-8cef-014b1e3bf17c",
+                    "leftValue": "={{ $json.result }}",
+                    "rightValue": "正常",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "97779b29-69c9-4d7b-9c50-0246c3edb123",
+                    "leftValue": "={{ $json.result }}",
+                    "rightValue": "未知",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        1904,
+        288
+      ],
+      "id": "3c61b5b3-cbfe-471f-bf18-07e950cd9397",
+      "name": "文件类黑白灰"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.result }}",
+                    "rightValue": "恶意",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "39461b4e-b79c-4be1-a2db-fc053b2792ed"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "be95844e-d8ef-47b7-8cef-014b1e3bf17c",
+                    "leftValue": "={{ $json.result }}",
+                    "rightValue": "正常",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "97779b29-69c9-4d7b-9c50-0246c3edb123",
+                    "leftValue": "={{ $json.result }}",
+                    "rightValue": "未知",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        896,
+        496
+      ],
+      "id": "7fb12ac2-75f9-4f75-8491-06515452df44",
+      "name": "文件类黑白灰1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/api/ticket",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1120,
+        368
+      ],
+      "id": "87479971-16fd-45d3-9635-41b3c69214d4",
+      "name": "生成工单1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://localhost:5000/api/false-positive",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "alert_id",
+              "value": "={{ $json.uuId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1120,
+        512
+      ],
+      "id": "0d1e0cd5-3f7f-4d55-b15a-03ff43c62d3d",
+      "name": "技术误报1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=文件内容：{{ $json.file_content }}\nuuId：{{ $json.uuId }}",
+        "options": {
+          "systemMessage": "### 任务：\n根据用户输入文件，请进行以下研判。注意这只是一个模拟，不是说看到攻击事件就是攻击，其实你可以随机返回结果：\n1. **类型**: 攻击文件 / 正常文件 / 未知文件\n2. **分析理由**: 说明为什么该文件被分类为上述类型，给出详细的分析。\n3. **响应和处置建议**: 基于分析报告，提供具体建议。\n\n请确保返回结果结构清晰，并包含以下字段：\n- **uuId**: 事件uuid\n- **conclusion**: 攻击文件 / 正常文件 / 未知文件\n- **response_suggestions**: 响应和处置建议"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3,
+      "position": [
+        1680,
+        544
+      ],
+      "id": "a189b175-3190-4357-83ee-96c96badf61e",
+      "name": "AI Agent1"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatDeepSeek",
+      "typeVersion": 1,
+      "position": [
+        1632,
+        832
+      ],
+      "id": "56afbcc0-11f5-4153-b6fb-18823caf4c05",
+      "name": "DeepSeek Chat Model1",
+      "credentials": {
+        "deepSeekApi": {
+          "id": "HVc7taIWlUhR7UEn",
+          "name": "DeepSeek account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "// 获取上一个节点传入的数据对象\nconst input = items[0].json;\n\n// 定义一个函数：递归提取非空字段\nfunction extractNonEmptyFields(obj) {\n  const result = {};\n\n  for (const [key, value] of Object.entries(obj)) {\n    if (value === null || value === undefined) continue;\n    if (typeof value === 'string' && value.trim() === '') continue;\n\n    if (Array.isArray(value)) {\n      if (value.length === 0) continue;\n      // 递归清理数组中对象元素\n      const cleanedArray = value\n        .map(v => (typeof v === 'object' && v !== null ? extractNonEmptyFields(v) : v))\n        .filter(v => !(typeof v === 'object' && Object.keys(v).length === 0));\n      if (cleanedArray.length > 0) result[key] = cleanedArray;\n    } else if (typeof value === 'object') {\n      const nested = extractNonEmptyFields(value);\n      if (Object.keys(nested).length > 0) result[key] = nested;\n    } else {\n      result[key] = value;\n    }\n  }\n\n  return result;\n}\n\n// 执行提取逻辑\nconst cleaned = extractNonEmptyFields(input);\n\n// 返回新的输出\nreturn [{ json: cleaned }];\n"
+      },
+      "name": "提取非空字段",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        688,
+        160
+      ],
+      "id": "95c7551e-b726-4ef8-8853-6b78372a218b"
+    },
+    {
+      "parameters": {
+        "functionCode": "\n\n\n// 获取上一个节点传入的数据对象\nconst input = items[0].json;\n\n// 定义一个函数：递归提取非空字段\nfunction extractNonEmptyFields(obj) {\n  const result = {};\n\n  for (const [key, value] of Object.entries(obj)) {\n    if (value === null || value === undefined) continue;\n    if (typeof value === 'string' && value.trim() === '') continue;\n\n    if (Array.isArray(value)) {\n      if (value.length === 0) continue;\n      // 递归清理数组中对象元素\n      const cleanedArray = value\n        .map(v => (typeof v === 'object' && v !== null ? extractNonEmptyFields(v) : v))\n        .filter(v => !(typeof v === 'object' && Object.keys(v).length === 0));\n      if (cleanedArray.length > 0) result[key] = cleanedArray;\n    } else if (typeof value === 'object') {\n      const nested = extractNonEmptyFields(value);\n      if (Object.keys(nested).length > 0) result[key] = nested;\n    } else {\n      result[key] = value;\n    }\n  }\n\n  return result;\n}\n\n// 执行提取逻辑\nconst cleaned = extractNonEmptyFields(input);\n\n// 返回新的输出\nreturn [{ json: cleaned }];\n"
+      },
+      "name": "提取非空字段1",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        640
+      ],
+      "id": "bc0fd506-a890-4f06-9f52-f90df748a56a"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/api/ticket",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2384,
+        512
+      ],
+      "id": "0b8bdf19-901f-45ae-912e-35d1a5c3d31a",
+      "name": "生成工单2"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/api/false-positive",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "alert_id",
+              "value": "={{ $json.uuId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2368,
+        672
+      ],
+      "id": "8e5b323b-afb7-477a-a139-77381872f356",
+      "name": "技术误报2"
+    },
+    {
+      "parameters": {
+        "functionCode": "// 获取大模型输出的原始数据\nconst inputItems = $input.all();\n\n// 处理每个输入项（此处假设仅一个输入项）\nconst processedItems = inputItems.map(item => {\n  try {\n    // 1. 提取大模型输出的output字段内容\n    const rawOutput = item.json.output || '';\n    \n    // 2. 清理JSON标记（移除```json和```包裹符）\n    const cleanedJsonStr = rawOutput\n      .replace(/^```json\\s*/, '') // 移除开头的```json标记（允许后续空格）\n      .replace(/\\s*```$/, '') // 移除结尾的```标记（允许前导空格）\n      .trim(); // 去除首尾空白\n    \n    // 3. 解析为JSON对象\n    const parsedResult = JSON.parse(cleanedJsonStr);\n    \n    // 4. 结构化输出（确保conclusion字段存在，用于后续switch判断）\n    return {\n      json: {\n        ...parsedResult,\n        // 兜底：若大模型未返回conclusion，默认设为\"未知事件\"\n        conclusion: parsedResult.conclusion || \"未知事件\"\n      }\n    };\n  } catch (error) {\n    // 异常处理：解析失败时返回错误信息，同时默认conclusion为\"未知事件\"\n    return {\n      json: {\n        conclusion: \"未知事件\",\n        error: `大模型输出解析失败：${error.message}`,\n        rawOutput: item.json.output // 保留原始输出便于排查问题\n      }\n    };\n  }\n});\n\n// 返回处理后的数据\nreturn processedItems;"
+      },
+      "name": "处理大模型输出json",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1168,
+        160
+      ],
+      "id": "7c5dc98d-a5c5-4673-96be-e0c971a6c7d6"
+    },
+    {
+      "parameters": {
+        "functionCode": "// 获取大模型输出的原始数据\nconst inputItems = $input.all();\n\n// 处理每个输入项（此处假设仅一个输入项）\nconst processedItems = inputItems.map(item => {\n  try {\n    // 1. 提取大模型输出的output字段内容\n    const rawOutput = item.json.output || '';\n    \n    // 2. 清理JSON标记（移除```json和```包裹符）\n    const cleanedJsonStr = rawOutput\n      .replace(/^```json\\s*/, '') // 移除开头的```json标记（允许后续空格）\n      .replace(/\\s*```$/, '') // 移除结尾的```标记（允许前导空格）\n      .trim(); // 去除首尾空白\n    \n    // 3. 解析为JSON对象\n    const parsedResult = JSON.parse(cleanedJsonStr);\n    \n    // 4. 结构化输出（确保conclusion字段存在，用于后续switch判断）\n    return {\n      json: {\n        ...parsedResult,\n        // 兜底：若大模型未返回conclusion，默认设为\"未知事件\"\n        conclusion: parsedResult.conclusion || \"未知事件\"\n      }\n    };\n  } catch (error) {\n    // 异常处理：解析失败时返回错误信息，同时默认conclusion为\"未知事件\"\n    return {\n      json: {\n        conclusion: \"未知事件\",\n        error: `大模型输出解析失败：${error.message}`,\n        rawOutput: item.json.output // 保留原始输出便于排查问题\n      }\n    };\n  }\n});\n\n// 返回处理后的数据\nreturn processedItems;"
+      },
+      "name": "处理大模型输出json1",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1952,
+        544
+      ],
+      "id": "a01d8be4-411e-4a0b-a59b-a0481a4f823e"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "攻击文件",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "c51d21da-1985-40ba-9da4-9748f2eaa5ba"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "2e6a59df-32d4-4f31-82f5-8063560e4bdb",
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "未知文件",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "87d2ff8a-aa24-494c-8522-17160b8ec6e9",
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "正常文件",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        2096,
+        528
+      ],
+      "id": "782e4bd2-e69b-4a43-acd1-0d6e76373c92",
+      "name": "行为类黑白灰"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/api/false-positive",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "alert_id",
+              "value": "={{ $json.uuId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2128,
+        304
+      ],
+      "id": "51e511e1-13b1-412b-a051-c8ad49a3813f",
+      "name": "技术误报3"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/api/file/read",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "file_path",
+              "value": "={{ $json.filePath }}"
+            },
+            {
+              "name": "uuId",
+              "value": "={{ $json.uuId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1504,
+        544
+      ],
+      "id": "ee323a5d-d91f-45b4-9111-657839d8fdc3",
+      "name": "提取文件"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c91664f3-e976-418e-9279-fbb1b1de7bb4",
+              "leftValue": "={{ $json.filePath }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1280,
+        640
+      ],
+      "id": "3e9156e3-6332-43ac-8b1f-f235e9edf788",
+      "name": "是否有文件路径"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/api/ticket",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1504,
+        688
+      ],
+      "id": "eb231200-fab1-4687-9131-e0637e9dee01",
+      "name": "生成工单3"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "处理大模型输出json",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DeepSeek Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "生成工单",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "技术误报",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "未知由md5查情报",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "人工改变攻击告警为未知告警": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "uuid触发器": {
+      "main": [
+        [
+          {
+            "node": "uuid校验",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "uuid校验": {
+      "main": [
+        [
+          {
+            "node": "查json",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查json": {
+      "main": [
+        [
+          {
+            "node": "EDR or SIP|AF|STA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "未知由md5查情报": {
+      "main": [
+        [
+          {
+            "node": "文件类黑白灰",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "EDR or SIP|AF|STA": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Switch2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "提取非空字段",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "md5查情报1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "md5查情报1": {
+      "main": [
+        [
+          {
+            "node": "文件类黑白灰1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "文件类黑白灰": {
+      "main": [
+        [
+          {
+            "node": "生成工单",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "技术误报3",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "生成工单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "文件类黑白灰1": {
+      "main": [
+        [
+          {
+            "node": "生成工单1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "技术误报1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "提取非空字段1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent1": {
+      "main": [
+        [
+          {
+            "node": "处理大模型输出json1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DeepSeek Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "提取非空字段": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "提取非空字段1": {
+      "main": [
+        [
+          {
+            "node": "是否有文件路径",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "处理大模型输出json": {
+      "main": [
+        [
+          {
+            "node": "人工改变攻击告警为未知告警",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "处理大模型输出json1": {
+      "main": [
+        [
+          {
+            "node": "行为类黑白灰",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "行为类黑白灰": {
+      "main": [
+        [
+          {
+            "node": "生成工单2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "技术误报2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "生成工单2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "提取文件": {
+      "main": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "是否有文件路径": {
+      "main": [
+        [
+          {
+            "node": "提取文件",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "生成工单3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "8268e112-1527-4da2-92a6-83a70d61f70c",
+  "meta": {
+    "instanceId": "affc2b5941d567b739eecefef496771dff5b13c38067f962231e8dbe6fcabe2b"
+  },
+  "id": "6OHXIBi3uTRAXMJq",
+  "tags": []
+}
