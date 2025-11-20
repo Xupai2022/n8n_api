@@ -1,0 +1,286 @@
+{
+  "id": "hSBfuHuMu2lKZwrg",
+  "name": "MSS Event Auto-Disposition",
+  "nodes": [
+    {
+      "parameters": {
+        "collection": "alerts",
+        "options": {},
+        "query": "={\n  \"uuId\": \"{{ $json.uuId }}\"\n}"
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        400,
+        176
+      ],
+      "id": "caef7f90-adec-4def-a021-c82c24d0e374",
+      "name": "Find documents"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mss-webhook",
+        "options": {}
+      },
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        48,
+        176
+      ],
+      "id": "553123ed-d04f-401a-a33c-97157bdf426c",
+      "webhookId": "c0a72df3-f85c-4ef9-bd27-d88a5a784e02"
+    },
+    {
+      "parameters": {
+        "functionCode": "// 入参校验 + 幂等锁\nconst uuId = $json[\"body\"][\"uuId\"];\nif (!uuId) {\n  throw new Error(\"Missing uuId\");\n}\n// 假设 use collection \"processing_locks\"\nreturn { json: { uuId }};"
+      },
+      "name": "Validate & Lock",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        224,
+        176
+      ],
+      "id": "848cc078-9700-4577-b2cb-a3bc230f8a44"
+    },
+    {
+      "parameters": {
+        "functionCode": "const eventData = items[0].json;  // 获取MongoDB查询结果\n\n// 提取关键信息字段\nconst description = eventData.description || \"未提供事件描述\";\nconst alarmName = eventData.alarmName || \"未提供警报名称\";\nconst recommendation = eventData.recommendation || \"未提供推荐措施\";\nconst riskLevel = eventData.riskLevel || \"未知风险等级\";  // 风险等级\nconst attackState = eventData.attackState || \"未知\";  // 攻击状态\nconst uuId = eventData.uuId || \"未提供UUID\";  // 事件的UUID\nconst timestamp = eventData.occurTime || \"未知时间\";  // 事件发生时间\n\n// 如果需要处理更多数据，可以扩展\nconst srcIp = eventData.srcIp || \"未知源IP\";  // 源IP\nconst dstIp = eventData.dstIp || \"未知目的IP\";  // 目的IP\n\n// 结合事件的描述和其它信息为AI模型提供更全面的输入\nconst aiInput = {\n  uuId: uuId,  // 事件UUID\n  description: description,  // 事件描述\n  alertName: alarmName,  // 警报名称\n  recommendation: recommendation,  // 推荐措施\n  riskLevel: riskLevel,  // 风险等级\n  attackState: attackState,  // 攻击状态\n  timestamp: timestamp,  // 事件发生时间\n  srcIp: srcIp,  // 源IP\n  dstIp: dstIp,  // 目的IP\n  // 可根据需要添加更多字段进行处理\n  additionalInfo: {\n    // 如果有更多自定义字段或需要的内容，可以在这里添加\n    attackStory: eventData.attackStory || \"未提供攻击经过\",\n    requestHead: eventData.requestHead || \"未提供请求头信息\"\n  }\n};\n\n// 格式化为AI模型可以理解的输入\nconst aiPrompt = `\n事件UUID: ${aiInput.uuId}\n警报名称: ${aiInput.alertName}\n事件描述: ${aiInput.description}\n风险等级: ${aiInput.riskLevel}\n攻击状态: ${aiInput.attackState}\n推荐措施: ${aiInput.recommendation}\n事件发生时间: ${aiInput.timestamp}\n源IP: ${aiInput.srcIp}\n目的IP: ${aiInput.dstIp}\n攻击经过: ${aiInput.additionalInfo.attackStory}\n请求头信息: ${aiInput.additionalInfo.requestHead}\n\n请根据以上信息判断此事件是否为攻击事件、正常事件或未知事件，并给出相应的结论。\n`;\n\n// 返回给下游节点作为AI模型的输入\nreturn [\n  {\n    json: {\n      aiInput: aiInput,   // 返回原始输入数据，方便后续使用\n      aiPrompt: aiPrompt  // AI模型的输入提示\n    }\n  }\n];"
+      },
+      "name": "Prepare AI Input",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        576,
+        176
+      ],
+      "id": "c448c770-c9d8-4890-80fa-9d373d53a104"
+    },
+    {
+      "parameters": {
+        "functionCode": "// 获取大模型输出的原始数据\nconst inputItems = $input.all();\n\n// 处理每个输入项（此处假设仅一个输入项）\nconst processedItems = inputItems.map(item => {\n  try {\n    // 1. 提取大模型输出的output字段内容\n    const rawOutput = item.json.output || '';\n    \n    // 2. 清理JSON标记（移除```json和```包裹符）\n    const cleanedJsonStr = rawOutput\n      .replace(/^```json\\s*/, '') // 移除开头的```json标记（允许后续空格）\n      .replace(/\\s*```$/, '') // 移除结尾的```标记（允许前导空格）\n      .trim(); // 去除首尾空白\n    \n    // 3. 解析为JSON对象\n    const parsedResult = JSON.parse(cleanedJsonStr);\n    \n    // 4. 结构化输出（确保conclusion字段存在，用于后续switch判断）\n    return {\n      json: {\n        ...parsedResult,\n        // 兜底：若大模型未返回conclusion，默认设为\"未知事件\"\n        conclusion: parsedResult.conclusion || \"未知事件\"\n      }\n    };\n  } catch (error) {\n    // 异常处理：解析失败时返回错误信息，同时默认conclusion为\"未知事件\"\n    return {\n      json: {\n        conclusion: \"未知事件\",\n        error: `大模型输出解析失败：${error.message}`,\n        rawOutput: item.json.output // 保留原始输出便于排查问题\n      }\n    };\n  }\n});\n\n// 返回处理后的数据\nreturn processedItems;"
+      },
+      "name": "Parse AI Result",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1088,
+        -48
+      ],
+      "id": "69611ef1-80ea-426f-a5d1-189fb4f82d38"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.aiInput }}",
+        "options": {
+          "systemMessage": "### 任务：\n根据用户输入信息，请进行以下研判：\n1. **类型**: 攻击事件 / 正常事件 / 未知事件\n2. **分析理由**: 说明为什么该事件被分类为上述类型，给出详细的分析。\n3. **攻击类型**: 如SQL注入、XSS、DDoS等，如果是攻击事件，请具体描述。\n4. **攻击手段解读**: 详细解释攻击方法、如何利用漏洞以及攻击的具体步骤。\n5. **风险评估**: 评估事件的潜在风险，包括数据泄露、权限提升、服务中断等风险。\n6. **攻击目标分析**: 说明攻击者的目标和攻击的可能影响范围。\n7. **响应和处置建议**: 基于分析报告，提供修复漏洞、防护措施、数据库加固、后续监控等具体建议。\n8. **进一步调查建议**: 如果需要，提供进一步调查的步骤，如日志分析、渗透测试等。\n\n请确保返回结果结构清晰，并包含以下字段：\n- **uuId**: 事件uuid\n- **conclusion**: 攻击事件 / 正常事件 / 未知事件\n- **attack_type**: 例如SQL注入、XSS等攻击类型\n- **attack_handling**: 攻击手段的详细解读\n- **risk_level**: 高风险 / 中风险 / 低风险\n- **target_analysis**: 攻击目标分析\n- **response_suggestions**: 响应和处置建议\n- **further_investigation**: 进一步调查建议"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3,
+      "position": [
+        832,
+        176
+      ],
+      "id": "0bbb5b0b-912f-4077-91ca-63101ed95ae2",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "攻击事件",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "c51d21da-1985-40ba-9da4-9748f2eaa5ba"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "2e6a59df-32d4-4f31-82f5-8063560e4bdb",
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "正常事件",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "87d2ff8a-aa24-494c-8522-17160b8ec6e9",
+                    "leftValue": "={{ $json.conclusion }}",
+                    "rightValue": "未知事件",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        1424,
+        96
+      ],
+      "id": "c4039cb7-bb78-4c7c-b50a-3d29c3632153",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "qwen3-235b-a22b",
+          "mode": "list",
+          "cachedResultName": "qwen3-235b-a22b"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        704,
+        384
+      ],
+      "id": "d9bde6d6-6459-46ca-9e76-7dc29c1adfcf",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "RyOLgZ7lpALbs6wW",
+          "name": "OpenAi account 2"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Validate & Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Result": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Lock": {
+      "main": [
+        [
+          {
+            "node": "Find documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find documents": {
+      "main": [
+        [
+          {
+            "node": "Prepare AI Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare AI Input": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null
+}

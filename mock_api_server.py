@@ -12,6 +12,16 @@ CORS(app, origins=['*', 'http://localhost:5678', 'http://127.0.0.1:5678'],
      methods=['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
      allow_headers=['Content-Type', 'Authorization', 'X-Requested-With'])
 
+# ========== 禁用 HTTP 缓存 ==========
+@app.after_request
+def disable_cache(response):
+    """完全禁用 HTTP 缓存，确保每次请求都是最新数据"""
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0, post-check=0, pre-check=0'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '0'
+    response.headers['X-Cache-Status'] = 'DISABLED'
+    return response
+
 def load_json_data(filename):
     """加载JSON数据文件"""
     try:
@@ -37,32 +47,39 @@ def save_json_data(data, filename):
         print(f"错误: 保存文件 {filename} 失败: {e}")
         return False
 
-# 从文件加载数据
-data_store = load_json_data('data_store.json')
+# ========== 禁用缓存配置 ==========
+# 完全禁用数据缓存，每次请求都从文件重新加载
+# 这确保了测试的真实性，避免缓存影响性能测试结果
+NO_CACHE_MODE = True  # 设置为 True 以禁用所有缓存
+print(f"[CACHE] 缓存模式: {'禁用 - 每次请求重新加载数据' if NO_CACHE_MODE else '启用 - 使用内存缓存'}")
 
-# 从文件加载威胁情报数据
-threat_intelligence = load_json_data('threat_intelligence.json')
+# 仅用于兼容性，实际使用时会重新加载
+data_store = {}
+threat_intelligence = {}
 
-# 强制重新加载威胁情报数据（确保获取最新数据）
-def reload_threat_intelligence():
-    global threat_intelligence
-    threat_intelligence = load_json_data('threat_intelligence.json')
-    print(f"[DEBUG] 重新加载威胁情报数据，共加载 {len(threat_intelligence)} 条记录")
-    # 打印特定MD5的结果用于调试
-    test_md5 = "4CDBED55709AE31F4FA3203F4F321CCD"
-    if test_md5 in threat_intelligence:
-        print(f"[DEBUG] MD5 {test_md5} 的结果: {threat_intelligence[test_md5].get('result', '未知')}")
+def load_data_store_data():
+    """获取数据存储（无缓存模式下每次重新加载）"""
+    if NO_CACHE_MODE:
+        fresh_data = load_json_data('data_store.json')
+        print(f"[NO-CACHE] 从文件重新加载 data_store，共 {len(fresh_data)} 条记录")
+        return fresh_data
     else:
-        print(f"[DEBUG] MD5 {test_md5} 不在威胁情报库中")
+        global data_store
+        if not data_store:
+            data_store = load_json_data('data_store.json')
+        return data_store
 
-# 重新加载数据存储
-def reload_data_store():
-    global data_store
-    data_store = load_json_data('data_store.json')
-    print(f"[DEBUG] 重新加载数据存储，共加载 {len(data_store)} 条记录")
-
-# 启动时重新加载
-reload_threat_intelligence()
+def load_threat_intelligence_data():
+    """获取威胁情报（无缓存模式下每次重新加载）"""
+    if NO_CACHE_MODE:
+        fresh_data = load_json_data('threat_intelligence.json')
+        print(f"[NO-CACHE] 从文件重新加载 threat_intelligence，共 {len(fresh_data)} 条记录")
+        return fresh_data
+    else:
+        global threat_intelligence
+        if not threat_intelligence:
+            threat_intelligence = load_json_data('threat_intelligence.json')
+        return threat_intelligence
 
 # 工单存储字典
 ticket_store = {}
@@ -89,7 +106,8 @@ def get_threat_intelligence(alert_id):
                 "message": "告警ID不能为空"
             }), 400
 
-        # 从data_store中查找告警数据
+        # 从data_store中查找告警数据（无缓存模式）
+        data_store = load_data_store_data()
         if alert_id not in data_store:
             return jsonify({
                 "success": False,
@@ -155,7 +173,8 @@ def get_threat_intelligence(alert_id):
                 "message": f"使用{query_method}方法未找到MD5值"
             }), 404
 
-        # 遍历MD5值，查询威胁情报
+        # 遍历MD5值，查询威胁情报（无缓存模式）
+        threat_intelligence = load_threat_intelligence_data()
         found_threats = []
         checked_md5s = []
 
@@ -453,7 +472,8 @@ def get_data_by_id(data_id):
                 "message": "ID不能为空"
             }), 400
 
-        # 查找数据
+        # 查找数据（无缓存模式）
+        data_store = load_data_store_data()
         if data_id in data_store:
             return jsonify({
                 "success": True,
@@ -515,14 +535,19 @@ def create_data():
         data['created_at'] = datetime.now().isoformat()
         data['uuid'] = new_uuid
 
-        # 存储数据
+        # 存储数据（注意：无缓存模式下，动态创建的数据不会持久化）
+        if NO_CACHE_MODE:
+            print(f"[NO-CACHE WARNING] 新数据 {new_uuid} 仅在内存中，不会持久化到文件")
+
+        # 临时存储在内存（重启后丢失）
+        global data_store
         data_store[new_uuid] = data
 
         return jsonify({
             "success": True,
             "uuid": new_uuid,
             "data": data,
-            "message": "数据创建成功"
+            "message": "数据创建成功（仅内存，无缓存模式下不持久化）" if NO_CACHE_MODE else "数据创建成功"
         })
 
     except Exception as e:
@@ -537,6 +562,7 @@ def list_all_data():
     """
     列出所有数据的接口（可选，用于查看）
     """
+    data_store = load_data_store_data()
     return jsonify({
         "success": True,
         "count": len(data_store),
@@ -561,9 +587,11 @@ def debug_threat_intelligence():
     """
     调试威胁情报加载情况
     """
+    threat_intelligence = load_threat_intelligence_data()
     md5_to_check = "4CDBED55709AE31F4FA3203F4F321CCD"
     return jsonify({
         "success": True,
+        "cache_mode": "DISABLED" if NO_CACHE_MODE else "ENABLED",
         "threat_intelligence_keys": list(threat_intelligence.keys()),
         "md5_exists": md5_to_check in threat_intelligence,
         "md5_result": threat_intelligence.get(md5_to_check, {}).get("result", "未找到") if md5_to_check in threat_intelligence else "未找到",
@@ -813,13 +841,15 @@ def index():
             "POST /api/ticket": "创建工单（告警转工单）",
             "GET /api/ticket/<ticket_id>": "查询工单状态",
             "GET /api/tickets": "获取所有工单列表",
+            "POST /api/ai-analysis": "模拟AI分析（根据UUID返回预设分析结果）",
             "GET /api/health": "健康检查"
         },
         "examples": {
             "告警查询": "GET /api/data/alert-e6332e26-79ab-41dc-801f-567480f98157",
             "创建工单": "POST /api/ticket (需要5个字段的数据字典)",
             "工单查询": "GET /api/ticket/TK20251107161441F2C00513",
-            "工单列表": "GET /api/tickets"
+            "工单列表": "GET /api/tickets",
+            "AI分析": "POST /api/ai-analysis (提供uuId字段)"
         },
         "ticket_api": {
             "required_fields": [
@@ -830,6 +860,16 @@ def index():
                 "urgency"
             ],
             "workflow": "告警 -> AI判断 -> 创建工单 -> 分配给服务经理"
+        },
+        "ai_analysis_api": {
+            "endpoint": "POST /api/ai-analysis",
+            "required_fields": ["uuId"],
+            "optional_fields": ["text", "content"],
+            "supported_uuids": [
+                "alert-e6332e26-79ab-41dc-801f-567480f98157",
+                "alert-1762433472-1eebac4119aa10"
+            ],
+            "description": "根据告警UUID返回预设的AI分析结果"
         }
     }
     return jsonify(api_info)
@@ -860,7 +900,8 @@ def report_false_positive():
 
         alert_id = data['alert_id']
 
-        # 验证告警是否存在
+        # 验证告警是否存在（无缓存模式）
+        data_store = load_data_store_data()
         if alert_id not in data_store:
             return jsonify({
                 "success": False,
@@ -1086,12 +1127,176 @@ def review_false_positive(false_positive_id):
             "error": str(e)
         }), 500
 
+@app.route('/api/ai-analysis', methods=['POST'])
+def mock_ai_analysis():
+    """
+    模拟AI分析响应接口
+    接收文本内容,从文本中提取UUID,根据UUID返回预设的AI分析结果
+    """
+    try:
+        data = request.get_json()
+
+        if not data:
+            return jsonify({
+                "success": False,
+                "error": "No data provided",
+                "message": "请提供分析数据"
+            }), 400
+
+        # 获取文本内容
+        text_content = data.get("text", data.get("content", data.get("uuId", data.get("uuid", ""))))
+
+        if not text_content:
+            return jsonify({
+                "success": False,
+                "error": "Missing text content",
+                "message": "缺少文本内容"
+            }), 400
+
+        print(f"[AI-ANALYSIS] 收到AI分析请求")
+        print(f"[AI-ANALYSIS] 文本内容长度: {len(text_content)} 字符")
+
+        # 从文本中提取UUID
+        # 支持多种UUID格式匹配
+        import re
+
+        # 定义UUID匹配模式(优先级从高到低)
+        uuid_patterns = [
+            r'"uuId"\s*:\s*"([^"]+)"',  # JSON中的uuId字段(最高优先级)
+            r'"uuid"\s*:\s*"([^"]+)"',  # JSON中的uuid字段
+            r'alert-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}',  # alert-xxx-xxx格式
+            r'alert-\d+-[a-f0-9]+',  # alert-数字-十六进制格式
+        ]
+
+        uuid = None
+        matched_pattern = None
+
+        for i, pattern in enumerate(uuid_patterns):
+            matches = re.findall(pattern, text_content, re.IGNORECASE)
+            if matches:
+                # 如果是分组匹配,取第一个分组
+                if isinstance(matches[0], tuple):
+                    uuid = matches[0][0] if matches[0][0] else matches[0]
+                else:
+                    uuid = matches[0]
+                matched_pattern = f"模式{i+1}"
+                print(f"[AI-ANALYSIS] 使用{matched_pattern}匹配到UUID: {uuid}")
+                break
+
+        if not uuid:
+            return jsonify({
+                "success": False,
+                "error": "UUID not found in text",
+                "message": "无法从文本中提取UUID",
+                "text_preview": text_content[:200] + "..." if len(text_content) > 200 else text_content,
+                "supported_patterns": [
+                    "alert-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+                    "alert-数字-十六进制",
+                    'JSON格式: "uuId": "xxx"'
+                ]
+            }), 400
+
+        print(f"[AI-ANALYSIS] 提取到的UUID: {uuid}")
+
+        # 加载数据存储以验证UUID
+        data_store = load_data_store_data()
+
+        # 预设的两条告警UUID
+        alert_1_uuid = "alert-e6332e26-79ab-41dc-801f-567480f98157"
+        alert_2_uuid = "alert-1762433472-1eebac4119aa10"
+
+        # 转换为小写进行比较(不区分大小写)
+        uuid_lower = uuid.lower()
+
+        # 根据UUID判断返回哪个预设结果
+        if uuid_lower == alert_1_uuid:
+            # 第一条告警的预设结果
+            response_data = {
+                "success": True,
+                "uuId": "alert-e6332e26-79ab-41dc-801f-567480f98157",
+                "conclusion": "攻击告警",
+                "chain": "1. **初始行为**:检测到root用户执行命令`bash -c cp /usr/bin/id /usr/bin/fscan && cp /usr/bin/fscan /root`,通过复制系统文件`/usr/bin/id`生成伪装工具`fscan`。\n2. **行为链扩展**:`fscan`被进一步复制到`/root`目录,可能用于持久化或隐蔽攻击。\n3. **关联进程**:sshd进程(`/usr/sbin/sshd`)启动后触发异常命令链,表明攻击可能通过SSH服务入侵。\n4. **规则匹配**:触发3条攻击规则,包括篡改系统应用(TA0003.T1554)、克隆系统应用(TA0005.T1036.003)、网络扫描(TA0007.T1046)。\n5. **高危权限**:所有操作均以`root`权限执行,存在系统提权风险。",
+                "response_suggestions": "1. **立即隔离主机**:阻断IP `10.65.196.140`的网络连接,防止进一步渗透。\n2. **进程取证**:检查`/usr/bin/fscan`和`/root`目录文件,验证是否为恶意工具或被篡改。\n3. **日志回溯**:分析sshd日志(`/var/log/secure`),定位攻击者登录路径及凭证泄露风险。\n4. **权限审计**:核查root用户操作记录,检查是否有未授权的sudo权限或密钥配置。\n5. **漏洞加固**:升级EDR系统规则库,禁用不必要的SSH服务功能,限制root远程登录。\n6. **威胁情报关联**:将`fscan`文件哈希(`b5d59dbb24aacc6c4ef153c69cffa337`)提交至威胁情报平台验证。",
+                "message": "从文本中成功提取UUID并返回第一条告警的AI分析结果",
+                "extracted_uuid": uuid,
+                "matched_pattern": matched_pattern,
+                "analysis_timestamp": datetime.now().isoformat()
+            }
+
+        elif uuid_lower == alert_2_uuid:
+            # 第二条告警的预设结果
+            response_data = {
+                "success": True,
+                "uuId": "alert-1762433472-1eebac4119aa10",
+                "conclusion": "攻击文件",
+                "response_suggestions": [
+                    "立即隔离该文件并禁止在生产环境运行",
+                    "使用沙箱环境分析其行为模式,确认无实际危害",
+                    "检查系统日志和进程列表,确认是否残留异常活动",
+                    "对文件进行静态分析,提取特征码用于威胁情报",
+                    "向用户明确说明该文件仅用于安全测试,严禁传播或用于非法目的",
+                    "建议部署EDR系统实时监控类似脚本行为"
+                ],
+                "analysis": {
+                    "type": "攻击文件",
+                    "reasoning": [
+                        "文件包含典型的挖矿恶意软件特征:模拟CPU资源占用、挖矿地址配置、隐藏证据功能",
+                        "代码结构与真实挖矿病毒高度相似,包含恶意软件常见的模块化设计(初始化/运行/清理流程)",
+                        "虽然注释声明为模拟,但代码实现了完整的恶意软件生命周期(感染→执行→清理)",
+                        "包含隐蔽性设计(hide_evidence方法模拟日志清理)",
+                        "使用暴力哈希计算模拟矿工行为,与真实挖矿软件的特征一致"
+                    ]
+                },
+                "message": "从文本中成功提取UUID并返回第二条告警的AI分析结果",
+                "extracted_uuid": uuid,
+                "matched_pattern": matched_pattern,
+                "analysis_timestamp": datetime.now().isoformat()
+            }
+
+        else:
+            # UUID不匹配任何预设告警
+            # 检查是否在data_store中
+            if uuid in data_store:
+                return jsonify({
+                    "success": False,
+                    "error": "No preset AI analysis",
+                    "message": f"UUID {uuid} 存在于数据存储中,但没有预设的AI分析结果",
+                    "uuId": uuid,
+                    "available_uuids": [alert_1_uuid, alert_2_uuid]
+                }), 404
+            else:
+                return jsonify({
+                    "success": False,
+                    "error": "UUID not found",
+                    "message": f"UUID {uuid} 不存在",
+                    "available_uuids": [alert_1_uuid, alert_2_uuid]
+                }), 404
+
+        print(f"[AI-ANALYSIS] 返回预设AI分析结果: {response_data.get('conclusion')}")
+        return jsonify(response_data)
+
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "message": "AI分析失败"
+        }), 500
+
 @app.route('/api/reload', methods=['POST'])
 def reload_data():
-    """重新加载所有数据文件"""
+    """重新加载所有数据文件（无缓存模式下此操作无意义）"""
     try:
-        reload_data_store()
-        reload_threat_intelligence()
+        if NO_CACHE_MODE:
+            return jsonify({
+                "success": True,
+                "message": "无缓存模式下每次请求都会重新加载，无需手动reload",
+                "cache_mode": "DISABLED",
+                "note": "每次 API 调用都自动从文件加载最新数据"
+            })
+
+        # 缓存模式下才需要手动reload
+        data_store = load_data_store_data()
+        threat_intelligence = load_threat_intelligence_data()
         return jsonify({
             "success": True,
             "message": "数据重新加载成功",

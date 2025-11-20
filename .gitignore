@@ -48,3 +48,13 @@ logs/
 # Temporary files
 *.tmp
 *.temp
+
+# N8N data directories (multi-instance)
+.n8n_port_*/
+
+# N8N logs
+n8n_logs/
+
+# PID files
+n8n_pids.txt
+n8n_original_pid.txt
